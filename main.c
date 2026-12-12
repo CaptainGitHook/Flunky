@@ -39,25 +39,95 @@ void put_in(char* a, char** p, FILE* o) {
     *p = a;
 }
 
-Type add_inline(Stack *inside, char** bufpointer, Type expected, char* descriptor) {
+void emit(char* a, char** p, FILE* o, const char* s) {
+    while (*s) {
+        if (*p - a >= LINE_BUF - 4) put_in(a, p, o);
+        *(*p)++ = *s++;
+    }
+}
+
+Type add_inline(Stack *inside, char* a, char** bufpointer, FILE* o, Type expected, char* descriptor) {
     Type t = peek(inside);
     if (t == expected) { // if inside already
-            *bufpointer += sprintf(*bufpointer, "</%s>", descriptor);
+            emit(a, bufpointer, o, "</");
+            emit(a, bufpointer, o, descriptor);
+            emit(a, bufpointer, o, ">");
             return pop(inside);
     } else {
-        *bufpointer += sprintf(*bufpointer, "<%s>", descriptor);
+        emit(a, bufpointer, o, "<");
+        emit(a, bufpointer, o, descriptor);
+        emit(a, bufpointer, o, ">");
         return push(inside, expected);
     }
 }
 
 
-int preprocess(const char *inname, FILE* out) {
+typedef struct Open { const char *path; struct Open *prev; } Open;
+
+int is_open(Open *o, const char *path) {
+    for (; o; o = o->prev) if (strcmp(o->path, path) == 0) return 1;
+    return 0;
+}
+
+void skip_yaml(FILE* in) {
+    char head[LINE_BUF];
+    if (!fgets(head, sizeof head, in)) return;
+    if (strncmp(head, "---", 3) || (head[3] && head[3] != '\n' && head[3] != '\r')) {
+        rewind(in);
+        return;
+    }
+    while (fgets(head, sizeof head, in))
+        if (!strncmp(head, "---", 3) || !strncmp(head, "...", 3)) return;
+}
+
+int preprocess(const char *inname, FILE* out, Open *open, int depth);
+
+void embed_file(const char *name, FILE* out, Open *open, int depth) {
+    if (is_image(name)) {
+        fprintf(out, "![](%s)", name);
+        return;
+    }
+    if (depth >= MAX_EMBED_DEPTH) {
+        fprintf(stderr, "flunky: embed depth limit (%d) reached at ![[%s]]\n", MAX_EMBED_DEPTH, name);
+        return;
+    }
+
+    char *path = resolve_note(name);
+    if (!path) {
+        fprintf(stderr, "flunky: cannot resolve embed ![[%s]]\n", name);
+        fprintf(out, "![[%s]]", name);
+        return;
+    }
+
+    char real[PATH_MAX];
+    if (!realpath(path, real)) snprintf(real, sizeof real, "%s", path);
+    if (is_open(open, real)) {
+        fprintf(stderr, "flunky: circular embed of %s\n", path);
+        free(path);
+        return;
+    }
+
+    Open me = { real, open };
+    fputc('\n', out);
+    preprocess(path, out, &me, depth + 1);
+    fputc('\n', out);
+    free(path);
+}
+
+int preprocess(const char *inname, FILE* out, Open *open, int depth) {
     FILE *in = fopen(inname, "r");
     if (!in) {
         perror("File open failed");
         exit(1);
     }
-    
+
+    char self[PATH_MAX];
+    if (!realpath(inname, self)) snprintf(self, sizeof self, "%s", inname);
+    Open me = { self, open };
+
+    if (depth > 0) skip_yaml(in);
+
+    int embed = 0, warned = 0, fence = 0, prev = '\n';
 
     Stack insideof;
     stack_init(&insideof);
@@ -72,60 +142,99 @@ int preprocess(const char *inname, FILE* out) {
     size_t bytes_read; // To check when the file is over
     while ((bytes_read = fread(line, 1, sizeof(line)-1, in)) > 0) {
         line[bytes_read] = '\0';
-        for (int i = 0; i < strlen(line)-1; i++) {
+        bool more = !feof(in);
+        size_t limit = (more && bytes_read > 2) ? bytes_read - 2 : bytes_read;
+        int i;
+        for (i = 0; i < (int)limit; i++) {
 
             if (bufptr-buffer > LINE_BUF - 4) {
-                // REMOVE? Never called in this version
-                printf("buffer almost full\n");
                 put_in(buffer, &bufptr, out);
             }
             
-            if (line[i]=='\\') { // escape next character
-                *bufptr++ = line[++i];
-                continue;
-            }
             switch (current) { // (!(current == BLOCK_CODE || current == BLOCK_MATH || current == BLOCK_YAML 
                                // || current == INLINE_LINK_NAME || current=INLINE_LINK_LINK || current == INLINE_TAG)) {
                                // look for links/tags/...
                 case EMPTY:
+                    if (line[i] == '\\') { // escape next character, pandoc resolves it
+                        *bufptr++ = '\\';
+                        if (i + 1 < (int)bytes_read) *bufptr++ = line[++i];
+                        break;
+                    }
                     switch (line[i]) {
+                        case '`':
+                        case '~':
+                            if (prev == '\n' && i + 2 < (int)bytes_read
+                                && line[i+1] == line[i] && line[i+2] == line[i]) {
+                                fence = line[i];
+                                *bufptr++ = line[i];
+                                *bufptr++ = line[i];
+                                *bufptr++ = line[i];
+                                i += 2;
+                                current = push(&insideof, BLOCK_CODE);
+                            } else if (line[i] == '`') {
+                                *bufptr++ = '`';
+                                current = push(&insideof, INLINE_CODE);
+                            } else {
+                                *bufptr++ = '~';
+                            }
+                            break;
                         case '[':
                             *bufptr++ = '[';
-                            put_in(buffer, &bufptr, out); // empty buffer first
-                            if (line[++i] != '[') {
-                                *(l.link + l.namesize++) = line[i];
+                            if (i + 1 < (int)bytes_read && line[i+1] == '[') {
+                                i++;
+                                put_in(buffer, &bufptr, out); // empty buffer first
+                                current = push(&insideof, INLINE_LINK_LINK);
                             }
-                            current = push(&insideof, INLINE_LINK_LINK);
                             break;
-                        case '!': // Not done yet
-                            if (line[i+1] == '[' && line[i+2] == '[') {
-                                // embed
+                        case '!':
+                            if (i + 2 < (int)bytes_read && line[i+1] == '[' && line[i+2] == '[') {
+                                i += 2;
+                                put_in(buffer, &bufptr, out); // empty buffer first
+                                embed = 1;
+                                current = push(&insideof, INLINE_LINK_LINK);
                             } else {
                                 *bufptr++ = '!';
                             }
                             break;
-                        case '#':
-                            if (line[++i] == ' ' || line [i] == '#') {
-                                *bufptr++ = '#';                               
+                        case '#': { // a tag needs a word boundary before and a word character after
+                            char nx = (i + 1 < (int)bytes_read) ? line[i+1] : '\0';
+                            if ((prev == '\n' || prev == ' ' || prev == '\t')
+                                && nx && nx != '#' && nx != ' ' && nx != '\t'
+                                && nx != '\n' && nx != '\r') {
+                                i++;
+                                put_in(buffer, &bufptr, out); // empty buffer first
+                                current = add_inline(&insideof, buffer, &bufptr, out, INLINE_TAG, "div class=tag");
                                 *bufptr++ = line[i];
                             } else {
-                                put_in(buffer, &bufptr, out); // empty buffer first
-                                current = add_inline(&insideof, &bufptr, INLINE_TAG, "div class=tag");
-                                *bufptr++ = line[i];
+                                *bufptr++ = '#';
                             }
                             break;
+                        }
 
-                        // case '\'':
-                        //     *bufptr++ = '\'';
-                        //     if (line[++i] == '\'' && line[i+1] == '\'') {
-                        //         current == 
-
-
-                            // ''' for code, $ or $$ for math, --- for YAML, #for tag
+                            // $ or $$ for math, --- for YAML
 
                         default:
                             *bufptr++ = line[i];
                             break;
+                    }
+                    break;
+
+
+                case INLINE_CODE:
+                    *bufptr++ = line[i];
+                    if (line[i] == '`') current = pop(&insideof);
+                    break;
+
+
+                case BLOCK_CODE:
+                    *bufptr++ = line[i];
+                    if (prev == '\n' && line[i] == fence && i + 2 < (int)bytes_read
+                        && line[i+1] == fence && line[i+2] == fence) {
+                        *bufptr++ = fence;
+                        *bufptr++ = fence;
+                        i += 2;
+                        fence = 0;
+                        current = pop(&insideof);
                     }
                     break;
                
@@ -135,21 +244,35 @@ int preprocess(const char *inname, FILE* out) {
                         case '|':
                             pop(&insideof);
                             current = push(&insideof, INLINE_LINK_NAME);
-                            *(l.link + l.namesize) = '\0';
+                            *(l.link + l.linksize) = '\0';
                             break;
                         case ']':
-                            *(l.link + l.namesize) = '\0';
+                            *(l.link + l.linksize) = '\0';
                             if (line[i+1] == ']') {
-                                bufptr += snprintf(buffer, LINE_BUF, "%s](%s)", l.link, l.link);
+                                if (embed) {
+                                    embed_file(l.link, out, &me, depth);
+                                } else {
+                                    emit(buffer, &bufptr, out, l.link);
+                                    emit(buffer, &bufptr, out, "](");
+                                    emit(buffer, &bufptr, out, l.link);
+                                    emit(buffer, &bufptr, out, ")");
+                                }
                                 i++;
-                            } else { // Link not obsidian-style
-                                bufptr += snprintf(buffer, LINE_BUF, "%s]", l.link);
+                            } else { // malformed, pass through verbatim
+                                emit(buffer, &bufptr, out, embed ? "![[" : "[");
+                                emit(buffer, &bufptr, out, l.link);
+                                emit(buffer, &bufptr, out, "]");
                             }
+                            embed = 0;
                             l.namesize = 0;
+                            l.linksize = 0;
                             current = pop(&insideof);
                             break;
                         default:
-                            *(l.link + l.namesize++) = line[i];
+                            if (l.linksize < (int)sizeof(l.link) - 1)
+                                *(l.link + l.linksize++) = line[i];
+                            else if (!warned++)
+                                fprintf(stderr, "flunky: %s: link target over %d chars, truncated\n", inname, (int)sizeof(l.link) - 1);
                             break;
                     }
                     break;
@@ -157,30 +280,46 @@ int preprocess(const char *inname, FILE* out) {
                 
                 case INLINE_LINK_NAME:
                     if (line[i] == ']' && line[i+1]==']') {
-                        *(l.name + l.linksize) = '\0';
-                        bufptr += snprintf(buffer, LINE_BUF-strlen(buffer), "%s](%s)", l.name, l.link);
+                        *(l.name + l.namesize) = '\0';
+                        if (embed) {
+                            embed_file(l.link, out, &me, depth);
+                        } else {
+                            emit(buffer, &bufptr, out, l.name);
+                            emit(buffer, &bufptr, out, "](");
+                            emit(buffer, &bufptr, out, l.link);
+                            emit(buffer, &bufptr, out, ")");
+                        }
                         i++;
+                        embed = 0;
                         l.namesize = 0;
                         l.linksize = 0;
                         current = pop(&insideof);
                     } else {
-                        *(l.name + l.linksize++) = line[i];
+                        if (l.namesize < (int)sizeof(l.name) - 1)
+                            *(l.name + l.namesize++) = line[i];
+                        else if (!warned++)
+                            fprintf(stderr, "flunky: %s: link text over %d chars, truncated\n", inname, (int)sizeof(l.name) - 1);
                     }
                     break;
 
                 case INLINE_TAG:
                     if (line[i] == ' ' || line[i] == '\n') {
                         *(l.name + l.namesize) = '\0';
-                        bufptr += snprintf(bufptr, LINE_BUF-(bufptr-buffer), "%s", l.name); // Append instead
+                        emit(buffer, &bufptr, out, l.name);
                         l.namesize = 0;
-                        current = add_inline(&insideof, &bufptr, INLINE_TAG, "div class=tag");
+                        current = add_inline(&insideof, buffer, &bufptr, out, INLINE_TAG, "div class=tag");
                         *bufptr++ = ' ';
                     } else { 
-                        *(l.name + l.namesize++) = line[i];
+                        if (l.namesize < (int)sizeof(l.name) - 1)
+                            *(l.name + l.namesize++) = line[i];
+                        else if (!warned++)
+                            fprintf(stderr, "flunky: %s: tag over %d chars, truncated\n", inname, (int)sizeof(l.name) - 1);
                     }
                     break;
             }
+            prev = line[i];
         }
+        if (more) fseek(in, (long)i - (long)bytes_read, SEEK_CUR);
     }
 
     put_in(buffer, &bufptr, out);
@@ -202,14 +341,14 @@ int convert_file(char* filename, char* contentdir, char* exe_dir, char* template
             --template=\"%s/template.html\" \
             --css=\"../assets%s/template.css\" \
             --variable=title="" \
-            --lua-filter=%s/meta-if-not-yaml.lua \
-            --lua-filter=%s/sectionize.lua \
-            -o %s/%s.html -s ", 
-            fname+2, template, strrchr(template, '/'), exe_dir, exe_dir, contentdir, fname+2);
+            --lua-filter=\"%s/meta-if-not-yaml.lua\" \
+            --toc --section-divs \
+            -o \"%s/%s.html\" -s ", 
+            fname+2, template, strrchr(template, '/'), exe_dir, contentdir, fname+2);
     FILE *p = popen(pandoc, "w");
     free(fname); free(pandoc);
 
-    if (preprocess(filename,p)){
+    if (preprocess(filename, p, NULL, 0)){
         return 1;
     }
    

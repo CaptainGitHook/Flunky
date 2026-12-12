@@ -8,8 +8,8 @@ There is no good reason to use it yet.
 ## WARNING
 - sometimes, the last link gets mumbojumboed
 - further bugs: look at comment in main.c
-    + I *think* this is fixed now?
-    + No memory leaks either (valgrind)
+    + this is fixed now!
+- BUT: If link name is longer than 4096 link gets corrupted silently. Make this an error!
 
 ## TODO Current
 - Support nested links! so that images can link as well
@@ -65,3 +65,5 @@ Links:
 - template is now a folder with template.html in it. all other files get copied as well
     -> folder structure is respected though
 
+
+### How to run

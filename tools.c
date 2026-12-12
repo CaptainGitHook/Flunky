@@ -9,6 +9,7 @@
 typedef enum {
     EMPTY,
     BLOCK_CODE,
+    INLINE_CODE,
     BLOCK_MATH,
     BLOCK_YAML,
     INLINE_LINK_LINK,
@@ -18,10 +19,10 @@ typedef enum {
 } Type;
 
 typedef struct {
-    char link[LINE_BUF/2-2];
-    int namesize;
-    char name[LINE_BUF/2-1];
+    char link[LINK_BUF];
     int linksize;
+    char name[LINE_BUF];
+    int namesize;
 } Link;
 
 void link_init(Link *l) {
@@ -146,6 +147,66 @@ int cp(const char *src, const char *dst)
     fclose(in);
     fclose(out);
     return 0;
+}
+
+
+int has_ext(const char* s, const char* ext) {
+    size_t n = strlen(s), m = strlen(ext);
+    return n >= m && strcasecmp(s + n - m, ext) == 0;
+}
+
+int is_image(const char* s) {
+    return has_ext(s, ".png") || has_ext(s, ".jpg") || has_ext(s, ".jpeg")
+        || has_ext(s, ".gif") || has_ext(s, ".webp") || has_ext(s, ".svg");
+}
+
+char* find_file(const char* dir, const char* name) {
+    DIR *d = opendir(dir);
+    if (!d) return NULL;
+
+    struct dirent *e;
+    char *found = NULL;
+    while (!found && (e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.') continue;
+
+        char *p;
+        asprintf(&p, "%s/%s", dir, e->d_name);
+        struct stat st;
+        if (stat(p, &st) == -1) { free(p); continue; }
+
+        if (S_ISDIR(st.st_mode)) {
+            found = find_file(p, name);
+            free(p);
+        } else if (strcasecmp(e->d_name, name) == 0) {
+            found = p;
+        } else {
+            free(p);
+        }
+    }
+    closedir(d);
+    return found;
+}
+
+char* resolve_note(const char* name) {
+    struct stat st;
+    char *p;
+
+    if (stat(name, &st) == 0 && S_ISREG(st.st_mode)) return strdup(name);
+    if (!has_ext(name, ".md")) {
+        asprintf(&p, "%s.md", name);
+        if (stat(p, &st) == 0 && S_ISREG(st.st_mode)) return p;
+        free(p);
+    }
+
+    const char *base = strrchr(name, '/');
+    base = base ? base + 1 : name;
+    char *want;
+    if (has_ext(base, ".md")) want = strdup(base);
+    else asprintf(&want, "%s.md", base);
+
+    p = find_file(".", want);
+    free(want);
+    return p;
 }
 
 
