@@ -12,8 +12,11 @@ There is no good reason to use it yet.
 - BUT: If link name is longer than 4096 link gets corrupted silently. Make this an error!
 
 ## TODO Current
-- Support nested links! so that images can link as well
 - Make bomb recommended template with nice dir structure
+- Support creating templates that respect special names (such as header, footer,...)
+- Respect pandocs include after and include before?
+### Bugs to be fixed
+- Embedding markdown files into other pages keeps the flat image locations, but the images are stored in a flat folder, so they will 404.
 
 ## Req. Features
 

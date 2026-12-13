@@ -1,9 +1,12 @@
+-- Use the note's own YAML title when it has one, otherwise fall back to the
+-- filename that flunky passes in as `fallbacktitle`.
+
 function Meta(meta)
-    if meta.title and meta._pandoc and meta._pandoc.meta and meta._pandoc.meta.title then
-        meta.title = meta._pandoc.meta.title
+    if not meta.title and meta.fallbacktitle then
+        meta.title = meta.fallbacktitle
     end
-    if meta.template and meta._pandoc and meta._pandoc.meta and meta._pandoc.meta.template then
-        meta.template = meta._pandoc.meta.template
+    if not meta.template and meta.fallbacktemplate then
+        meta.template = meta.fallbacktemplate
     end
     return meta
 end

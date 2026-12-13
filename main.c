@@ -24,6 +24,7 @@ Goal here:
  ***/
 
 
+#include <ctype.h>
 #include <libgen.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -43,6 +44,66 @@ void emit(char* a, char** p, FILE* o, const char* s) {
     while (*s) {
         if (*p - a >= LINE_BUF - 4) put_in(a, p, o);
         *(*p)++ = *s++;
+    }
+}
+
+int url_safe(char c) {
+    return isalnum((unsigned char)c) || strchr("-_.~/", c) != NULL;
+}
+
+/* [[Note Name#Some Heading]] -> Note%20Name.html#some-heading
+   Wikilink targets are relative to the vault root, hrefs are relative to the
+   page, so a page nested `up` directories deep needs that many ../ */
+void emit_href(char* a, char** p, FILE* o, const char* link, int up) {
+    char esc[8];
+    if (strstr(link, "://")) { // external URL, leave it alone
+        emit(a, p, o, link);
+        return;
+    }
+    const char *frag = strchr(link, '#');
+    size_t plen = frag ? (size_t)(frag - link) : strlen(link);
+
+    char path[LINK_BUF];
+    snprintf(path, sizeof path, "%.*s", (int)plen, link);
+
+    if (!strchr(path, '/') && !is_image(path)) {
+        // bare note name: find where it actually lives in the vault
+        char *real = resolve_note(path);
+        if (real) {
+            char *rel = real + (strncmp(real, "./", 2) ? 0 : 2);
+            snprintf(path, sizeof path, "%s", rel);
+            free(real);
+        }
+    }
+    // the source extension never survives into the href, whatever form the
+    // target was written in
+    if (has_ext(path, ".md")) path[strlen(path) - 3] = '\0';
+
+    if (is_image(path)) { // images are copied into content/ flat
+        const char *b = strrchr(path, '/');
+        if (b) memmove(path, b + 1, strlen(b));
+    }
+    for (int d = 0; d < up; d++) emit(a, p, o, "../");
+
+    for (const char *s = path; *s; s++) {
+        if (url_safe(*s)) {
+            snprintf(esc, sizeof esc, "%c", *s);
+        } else {
+            snprintf(esc, sizeof esc, "%%%02X", (unsigned char)*s);
+        }
+        emit(a, p, o, esc);
+    }
+    if (!has_ext(path, ".html") && !is_image(path))
+        emit(a, p, o, ".html");
+
+    if (frag) { // mimic pandoc's auto identifiers so the anchor resolves
+        emit(a, p, o, "#");
+        for (const char *s = frag + 1; *s; s++) {
+            char c = (*s == ' ') ? '-' : (char)tolower((unsigned char)*s);
+            if (!isalnum((unsigned char)c) && !strchr("-_.", c)) continue;
+            snprintf(esc, sizeof esc, "%c", c);
+            emit(a, p, o, esc);
+        }
     }
 }
 
@@ -80,9 +141,9 @@ void skip_yaml(FILE* in) {
         if (!strncmp(head, "---", 3) || !strncmp(head, "...", 3)) return;
 }
 
-int preprocess(const char *inname, FILE* out, Open *open, int depth);
+int preprocess(const char *inname, FILE* out, Open *open, int depth, int up);
 
-void embed_file(const char *name, FILE* out, Open *open, int depth) {
+void embed_file(const char *name, FILE* out, Open *open, int depth, int up) {
     if (is_image(name)) {
         fprintf(out, "![](%s)", name);
         return;
@@ -109,12 +170,12 @@ void embed_file(const char *name, FILE* out, Open *open, int depth) {
 
     Open me = { real, open };
     fputc('\n', out);
-    preprocess(path, out, &me, depth + 1);
+    preprocess(path, out, &me, depth + 1, up);
     fputc('\n', out);
     free(path);
 }
 
-int preprocess(const char *inname, FILE* out, Open *open, int depth) {
+int preprocess(const char *inname, FILE* out, Open *open, int depth, int up) {
     FILE *in = fopen(inname, "r");
     if (!in) {
         perror("File open failed");
@@ -250,11 +311,11 @@ int preprocess(const char *inname, FILE* out, Open *open, int depth) {
                             *(l.link + l.linksize) = '\0';
                             if (line[i+1] == ']') {
                                 if (embed) {
-                                    embed_file(l.link, out, &me, depth);
+                                    embed_file(l.link, out, &me, depth, up);
                                 } else {
                                     emit(buffer, &bufptr, out, l.link);
                                     emit(buffer, &bufptr, out, "](");
-                                    emit(buffer, &bufptr, out, l.link);
+                                    emit_href(buffer, &bufptr, out, l.link, up);
                                     emit(buffer, &bufptr, out, ")");
                                 }
                                 i++;
@@ -282,11 +343,11 @@ int preprocess(const char *inname, FILE* out, Open *open, int depth) {
                     if (line[i] == ']' && line[i+1]==']') {
                         *(l.name + l.namesize) = '\0';
                         if (embed) {
-                            embed_file(l.link, out, &me, depth);
+                            embed_file(l.link, out, &me, depth, up);
                         } else {
                             emit(buffer, &bufptr, out, l.name);
                             emit(buffer, &bufptr, out, "](");
-                            emit(buffer, &bufptr, out, l.link);
+                            emit_href(buffer, &bufptr, out, l.link, up);
                             emit(buffer, &bufptr, out, ")");
                         }
                         i++;
@@ -330,25 +391,52 @@ int preprocess(const char *inname, FILE* out, Open *open, int depth) {
 
 
 
+int path_depth(const char *rel) {
+    int d = 0;
+    for (const char *s = rel; *s; s++) if (*s == '/') d++;
+    return d;
+}
+
 int convert_file(char* filename, char* contentdir, char* exe_dir, char* template) {
     char* pandoc;
     size_t len = strlen(filename);
     char *fname = strdup(filename);
     fname[len-3] = '\0';
 
+    // links and assets have to climb out of however deep this page sits
+    int depth = path_depth(fname+2);
+    char up[PATH_MAX] = "", home[PATH_MAX] = "";
+    for (int d = 0; d < depth; d++) strcat(home, "../");
+    strcat(home, HOME_PAGE ".html");
+    for (int d = 0; d <= depth; d++) strcat(up, "../"); // assets sit beside content/
+
+    // only wire up the window script if this template ships one
+    char *script, *scriptvar;
+    struct stat sst;
+    asprintf(&script, "%s/drag.js", template);
+    if (stat(script, &sst) == 0)
+        asprintf(&scriptvar, "-V script=\"%sassets%s/drag.js\"", up, strrchr(template, '/'));
+    else
+        scriptvar = strdup("");
+    free(script);
+
     // Which flags? I forgot
-    asprintf(&pandoc, "pandoc -f markdown -t html -M title=\"%s\" \
+    asprintf(&pandoc, "pandoc -f markdown -t html -M fallbacktitle=\"%s\" \
+            --title-prefix=\"%s\" \
             --template=\"%s/template.html\" \
-            --css=\"../assets%s/template.css\" \
-            --variable=title="" \
+            --css=\"%sassets%s/template.css\" \
+            -M homelink=\"%s\" -M homelabel=\"%s\" %s \
             --lua-filter=\"%s/meta-if-not-yaml.lua\" \
+            --lua-filter=\"%s/pagelinks.lua\" \
             --toc --section-divs \
             -o \"%s/%s.html\" -s ", 
-            fname+2, template, strrchr(template, '/'), exe_dir, contentdir, fname+2);
+            fname+2, SITE_TITLE, template, up, strrchr(template, '/'), home, HOME_PAGE, scriptvar,
+            exe_dir, exe_dir, contentdir, fname+2);
+    free(scriptvar);
     FILE *p = popen(pandoc, "w");
     free(fname); free(pandoc);
 
-    if (preprocess(filename, p, NULL, 0)){
+    if (preprocess(filename, p, NULL, 0, path_depth(filename + 2))){
         return 1;
     }
    
