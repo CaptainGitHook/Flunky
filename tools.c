@@ -96,15 +96,6 @@ char **concat_refs(char **a, const char **b)
     return res;
 }
 
-void free_list(char **list)
-{
-    if (!list) return;
-    for (size_t i = 0; list[i]; i++){
-        printf("%s", list[i]);
-    }
-    free(list);
-}
-
 int list_add(char ***list, const char *s)
 {
     size_t n = 0;
@@ -157,7 +148,8 @@ int has_ext(const char* s, const char* ext) {
 
 int is_image(const char* s) {
     return has_ext(s, ".png") || has_ext(s, ".jpg") || has_ext(s, ".jpeg")
-        || has_ext(s, ".gif") || has_ext(s, ".webp") || has_ext(s, ".svg");
+        || has_ext(s, ".gif") || has_ext(s, ".webp") || has_ext(s, ".svg")
+        || has_ext(s, ".ico");
 }
 
 char* find_file(const char* dir, const char* name) {
@@ -255,18 +247,9 @@ Node* scan_dir(const char *path, Node* n, char *old_path, bool only_md, char** o
             current = scan_dir(fullpath, current, p, only_md, omit);
             free(p);
         } else {
-            // Check for .md files
-            if (only_md) {
-                size_t len = strlen(entry->d_name);
-                if (!((len > 4 && (strcmp(entry->d_name + len - 3, ".md")
-                    && strcmp(entry->d_name + len - 4, ".png") \
-                    && strcmp(entry->d_name + len - 4, ".jpg") \
-                    && strcmp(entry->d_name + len - 4, ".gif"))) \
-                    && (len > 5 && (strcmp(entry->d_name + len - 4, ".jpeg")\
-                    && strcmp(entry->d_name + len - 4, ".webp"))))
-                    == 0) continue;
-                // skip non-md and non-image files
-            }
+            // notes and images only; everything else in the vault is ignored
+            if (only_md && !has_ext(entry->d_name, ".md") && !is_image(entry->d_name))
+                continue;
             Node *f = malloc(sizeof(Node));  
             f->path = strdup(fullpath);
             f->deep_path = strdup(old_path);
@@ -292,19 +275,19 @@ void cp_folder (char* t, char* assets, bool with_tmp) {
 
     struct stat st = {0}; // This gets freed at the end as well right?
     while (chain->next) {
-        char* x;
         if (strcmp(chain->name, "template.html") || with_tmp) {
-            if (strcmp(chain->deep_path, "")){
-                asprintf(&x, "%s%s", assets, chain->deep_path);
-                if (stat(chain->deep_path, &st) == -1) mkdir(x, 0700);
+            char *dir = NULL, *dest;
+            if (strcmp(chain->deep_path, "")) {
+                asprintf(&dir, "%s%s", assets, chain->deep_path);
+                if (stat(dir, &st) == -1) mkdir(dir, 0700);
             }
-            asprintf(&x, "%s%s/%s", assets, chain->deep_path, chain->name);
-            
-
-            cp(chain->path, x);
+            asprintf(&dest, "%s%s/%s", assets, chain->deep_path, chain->name);
+            cp(chain->path, dest);
+            free(dir); free(dest);
         }
         Node *h = chain;
         chain = chain->next;
+        free(h->path); free(h->name); free(h->deep_path);
         free(h);
     }
 }

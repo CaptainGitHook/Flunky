@@ -420,19 +420,27 @@ int convert_file(char* filename, char* contentdir, char* exe_dir, char* template
         scriptvar = strdup("");
     free(script);
 
+    // project-wide defaults; a note's own front matter still wins over these
+    char *metavar;
+    if (stat(PROJECT_FILE, &sst) == 0)
+        asprintf(&metavar, "--metadata-file=\"%s\"", PROJECT_FILE);
+    else
+        metavar = strdup("");
+
     // Which flags? I forgot
     asprintf(&pandoc, "pandoc -f markdown -t html -M fallbacktitle=\"%s\" \
-            --title-prefix=\"%s\" \
             --template=\"%s/template.html\" \
             --css=\"%sassets%s/template.css\" \
+            -V root=\"%s\" %s \
             -M homelink=\"%s\" -M homelabel=\"%s\" %s \
             --lua-filter=\"%s/meta-if-not-yaml.lua\" \
             --lua-filter=\"%s/pagelinks.lua\" \
             --toc --section-divs \
             -o \"%s/%s.html\" -s ", 
-            fname+2, SITE_TITLE, template, up, strrchr(template, '/'), home, HOME_PAGE, scriptvar,
+            fname+2, template, up, strrchr(template, '/'), up, metavar,
+            home, HOME_PAGE, scriptvar,
             exe_dir, exe_dir, contentdir, fname+2);
-    free(scriptvar);
+    free(scriptvar); free(metavar);
     FILE *p = popen(pandoc, "w");
     free(fname); free(pandoc);
 
@@ -545,15 +553,18 @@ int main(int argc, char **argv) {
 
     while (chain->next) {
 
-        size_t len = strlen(chain->name);
-        if ((len > 4 && (strcmp(chain->name + len - 3, ".md")))){
+        if (!has_ext(chain->name, ".md")) {
             // Non-Markdown files only get copied //
-            cp(chain->path, concat(directory.content, concat("/", chain->name)));
+            char *dest;
+            asprintf(&dest, "%s/%s", directory.content, chain->name);
+            cp(chain->path, dest);
+            free(dest);
         } else {
            convert_file(chain->path, directory.content, exe_dir, t);
         }
         Node *h = chain;
         chain = chain->next;
+        free(h->path); free(h->name); free(h->deep_path);
         free(h);
     }
     return 0;

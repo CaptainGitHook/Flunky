@@ -5,6 +5,23 @@ A minimalistic static website framework in c.
 
 There is no good reason to use it yet.
 
+
+## Configuration
+
+Configurable via
+
+```
+# .flunky.yaml
+sitetitle: My Project
+author: Ogo
+lang: en
+```
+
+If you want a custom 404 page, just put a page called 404.md in with the following frontmatter:
+```
+base: /content/
+```
+
 ## WARNING
 - sometimes, the last link gets mumbojumboed
 - further bugs: look at comment in main.c

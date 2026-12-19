@@ -4,4 +4,4 @@
 #define LINK_BUF 4096
 #define MAX_EMBED_DEPTH 8
 #define HOME_PAGE "index"
-#define SITE_TITLE "Flunky"   /* browser tab shows "SITE_TITLE - page"; "" disables */
+#define PROJECT_FILE ".flunky.yaml"  /* site-wide defaults, read from the vault root */
